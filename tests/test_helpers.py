@@ -1,0 +1,88 @@
+"""Offline tests (no Project Assistant needed): python -m unittest discover tests"""
+import unittest
+
+from gira_gpa_mcp.client import Record, field, set_field, redact, ga_to_int, ga_to_text, GpaError
+from gira_gpa_mcp.tools import _set_port_attr, _ports, _function_params, _logical, TOOLS
+from gira_gpa_mcp import server
+
+DP = ('<conf:KnxDataPoint xmlns:conf="http://service.schema.gira.de/configuration"><conf:EntityId>a</conf:EntityId>'
+      '<conf:EntityName>Hall &amp; stairs</conf:EntityName><conf:ReadGroupAddress>0</conf:ReadGroupAddress>'
+      '<conf:WriteGroupAddress>3102</conf:WriteGroupAddress><conf:ListenerGroupAddresses /></conf:KnxDataPoint>')
+NODE = ('<conf:LogicNode xmlns:conf="x"><conf:Inputs><conf:Parameter Type="datapoint" EntityId="/a/$b" Name="datapoint" />'
+        '<conf:Parameter IsNull="FALSE" Value="900" Name="Lower" EffectivePortType="FLOAT" /></conf:Inputs>'
+        '<conf:Outputs><conf:Parameter Name="Output" IsVisible="True" EffectivePortType="FLOAT" /></conf:Outputs></conf:LogicNode>')
+
+
+class Helpers(unittest.TestCase):
+    def test_group_addresses(self):
+        self.assertEqual(ga_to_int("1/4/30"), 3102)
+        self.assertEqual(ga_to_text(3102), "1/4/30")
+        self.assertEqual(ga_to_int(""), 0)
+        self.assertIsNone(ga_to_text("0"))
+        for bad in ("1/4", "32/0/0", "1/8/0", "1/1/256"):
+            with self.assertRaises((GpaError, ValueError)):
+                ga_to_int(bad)
+
+    def test_fields(self):
+        self.assertEqual(field(DP, "EntityName"), "Hall & stairs")
+        self.assertEqual(field(DP, "ListenerGroupAddresses"), "")
+        self.assertIsNone(field(DP, "Nope"))
+        x = set_field(DP, "EntityName", "A < B")
+        self.assertIn("<conf:EntityName>A &lt; B</conf:EntityName>", x)
+        self.assertIn("<conf:ListenerGroupAddresses></conf:ListenerGroupAddresses>", set_field(DP, "ListenerGroupAddresses", ""))
+        with self.assertRaises(GpaError):
+            set_field(DP, "Nope", 1)
+
+    def test_secrets_are_masked(self):
+        x = '<conf:User><conf:Password>hunter2</conf:Password><conf:PinCode>1234</conf:PinCode><conf:EmailAddress ParameterSet="SDA">a@b.c</conf:EmailAddress></conf:User>'
+        r = redact(x)
+        for secret in ("hunter2", "1234", "a@b.c"):
+            self.assertNotIn(secret, r)
+
+    def test_record(self):
+        e = ('<entry><id>abc</id><link rel="edit" href="http://h/p/$abc" /><link qname="logicnodes" rel="related" '
+             f'type="application/atom+xml;type=feed" href="p/$abc/logicnodes" /><content type="application/xml">{DP}</content>'
+             '<etag xmlns="x">7</etag></entry>')
+        r = Record(e)
+        self.assertEqual((r.id, r.etag, r.type, r.name), ("abc", "7", "KnxDataPoint", "Hall & stairs"))
+        self.assertEqual(r.links, {"logicnodes": "p/$abc/logicnodes"})
+        self.assertEqual(r.edit, "http://h/p/$abc")
+
+    def test_logic_ports(self):
+        self.assertEqual([p["name"] for p in _ports(NODE, "Inputs")], ["datapoint", "Lower"])
+        x = _set_port_attr(NODE, "Inputs", "Lower", "Value", "850")
+        self.assertIn('Value="850" Name="Lower"', x)
+        y = _set_port_attr(NODE, "Outputs", "Output", "IsConnected", "True")
+        self.assertTrue(_ports(y, "Outputs")[0]["connected"])
+        self.assertFalse(_ports(y, "Inputs")[1]["connected"])
+
+    def test_function_parameters(self):
+        x = ('<conf:ChannelView><conf:FunctionParameters ParameterSet="Visu"><Unit index="3" label="Unit" type="string" '
+             'defaultValue="" xmlns="">W</Unit><Description index="4" label="Description" type="string" xmlns="" /></conf:FunctionParameters></conf:ChannelView>')
+        p = _function_params(x)
+        self.assertEqual(p["Unit"]["value"], "W")
+        self.assertEqual(p["Description"]["value"], "")
+
+    def test_logical_name(self):
+        self.assertEqual(_logical("Kantoor - CO2 - Boven 1000 ppm"), "Kantoor-CO2-Boven1000ppm")
+
+
+class Protocol(unittest.TestCase):
+    def test_initialize_and_list(self):
+        r = server.handle({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}})
+        self.assertEqual(r["protocolVersion"], "2024-11-05")
+        tools = server.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})["tools"]
+        self.assertEqual({t["name"] for t in tools}, set(TOOLS))
+        for t in tools:
+            self.assertEqual(t["annotations"]["readOnlyHint"], not TOOLS[t["name"]]["write"])
+        self.assertIsNone(server.handle({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+
+    def test_bad_arguments_are_refused_before_any_request(self):
+        r = server.handle({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "function_get", "arguments": {}}})
+        self.assertTrue(r["isError"])
+        r = server.handle({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "gpa_status", "arguments": {"x": 1}}})
+        self.assertTrue(r["isError"])
+
+
+if __name__ == "__main__":
+    unittest.main()

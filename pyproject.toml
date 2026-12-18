@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gira-gpa-mcp"
+version = "0.1.0"
+description = "Unofficial MCP server for the Gira Project Assistant: read and edit the open project from an AI assistant"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = []
+keywords = ["knx", "gira", "mcp", "smart-home", "x1", "g1"]
+
+[project.scripts]
+gira-gpa-mcp = "gira_gpa_mcp.server:main"
+
+[tool.setuptools]
+packages = ["gira_gpa_mcp"]
