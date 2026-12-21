@@ -39,7 +39,7 @@ If you try it on another GPA version or device, please open an issue and say wha
 ## Install
 
 ```
-git clone https://github.com/Miotosu/gira-gpa-mcp.git
+git clone https://github.com/Miotosu-labs/gira-gpa-mcp.git
 cd gira-gpa-mcp
 python -m unittest discover tests
 ```
