@@ -1,7 +1,9 @@
 """Offline tests (no Project Assistant needed): python -m unittest discover tests"""
 import unittest
+from unittest import mock
 
-from gira_gpa_mcp.client import Record, field, set_field, redact, ga_to_int, ga_to_text, GpaError
+from gira_gpa_mcp import tools
+from gira_gpa_mcp.client import Gpa, Record, field, set_field, redact, ga_to_int, ga_to_text, GpaError
 from gira_gpa_mcp.tools import _set_port_attr, _ports, _function_params, _logical, TOOLS
 from gira_gpa_mcp import server
 
@@ -65,6 +67,52 @@ class Helpers(unittest.TestCase):
 
     def test_logical_name(self):
         self.assertEqual(_logical("Kantoor - CO2 - Boven 1000 ppm"), "Kantoor-CO2-Boven1000ppm")
+
+
+class FakeGpa(Gpa):
+    """Service stand-in: stores what a POST of an association would store."""
+    def __init__(self, self_link=False):
+        super().__init__(port=1)
+        self.self_link, self.stored, self.bodies = self_link, [], []
+
+    def associations(self, path):
+        return list(self.stored)
+
+    def request(self, method, path, body=None, ctype=None):
+        if method == "POST":
+            self.bodies.append(body)
+            uid = "own" if self.self_link else "target"
+            self.stored.append(dict(uid="a1", selfurl="p/$a1", ends=[dict(uid="own"), dict(uid=uid)]))
+            return 201, {}, ""
+        self.stored.clear()
+        return 200, {}, ""
+
+
+class Links(unittest.TestCase):
+    REC = Record('<entry><id>own</id><link qname="trades" uaid="tr2cv" rel="related" '
+                 'type="application/xml;type=associations" href="p/$own/trades" /></entry>')
+
+    def test_only_the_other_record_is_named(self):
+        g = FakeGpa()
+        g.associate(self.REC, "trades", "p/$target", "typedelement", "target")
+        self.assertEqual(g.bodies[0].count("<End "), 1)
+        self.assertIn('uaid="tr2cv"', g.bodies[0])
+        self.assertIn('uid="target"', g.bodies[0])
+
+    def test_wrong_link_is_removed_and_reported(self):
+        g = FakeGpa(self_link=True)
+        with self.assertRaises(GpaError):
+            g.associate(self.REC, "trades", "p/$target", "typedelement", "target")
+        self.assertEqual(g.stored, [])
+
+    def test_rename_keeps_logical_name(self):
+        rec = Record(f'<entry><id>a</id><content type="application/xml">{DP.replace("</conf:EntityName>", "</conf:EntityName><conf:LogicalName>Hall</conf:LogicalName>")}</content></entry>')
+        sent = []
+        g = FakeGpa()
+        g.update = lambda r, xml: sent.append(xml)
+        with mock.patch.object(tools, "_find_datapoint", return_value=(None, rec)), mock.patch.object(tools, "_guard", return_value={}):
+            tools.datapoint_update(g, "a", name="New name")
+        self.assertEqual((field(sent[0], "EntityName"), field(sent[0], "LogicalName")), ("New name", "Hall"))
 
 
 class Protocol(unittest.TestCase):

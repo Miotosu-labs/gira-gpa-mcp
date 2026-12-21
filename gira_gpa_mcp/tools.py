@@ -452,7 +452,8 @@ def datapoint_update(g: Gpa, datapoint: str, name: str = "", write_ga: str = "",
     _, r = _find_datapoint(g, datapoint)
     xml, changes = r.xml, {}
     if name and name != r.name:
-        xml = set_field(set_field(xml, "EntityName", name), "LogicalName", _logical(name))
+        # LogicalName stays as it is: tiles refer to a data point by that name (see _slot_urn).
+        xml = set_field(xml, "EntityName", name)
         changes["name"] = [r.name, name]
     for arg, fld, op in ((write_ga, "WriteGroupAddress", "WriteOperation"), (read_ga, "ReadGroupAddress", "ReadOperation")):
         if arg != "":
@@ -506,35 +507,52 @@ def function_update(g: Gpa, function: str, name: str = "", icon_id: str = "", pa
     return dict(updated=r.id, changes=changes, **info)
 
 
-@tool("function_assign_datapoint", "EXPERIMENTAL. Link a KNX data point to one data point slot of a function (tile).",
+def _slot_urn(g: Gpa, dp: Record) -> str:
+    """The DataPointUrn a tile slot carries for a KNX data point: <device prefix>:<LogicalName>.
+
+    The prefix is taken from a slot that is already in use, because it differs per device model."""
+    for f in g.records(g.root + "/channelviews"):
+        for v in g.records(f.links["datapointviews"]):
+            urn = v.get("DataPointUrn")
+            if urn and ":" in urn:
+                return urn.rsplit(":", 1)[0] + ":" + (dp.get("LogicalName") or "")
+    raise GpaError("no tile in this project is linked to a data point yet; link one by hand first, so its reference can be copied")
+
+
+@tool("function_assign_datapoint", "Link a KNX data point to one data point slot of a function (tile).",
       {"function": dict(S, description="Name or id"), "slot": dict(S, description="Slot name as shown by function_get, e.g. 'Float', 'OnOff'"),
-       "datapoint": dict(S, description="Name, id or group address"), "dry_run": DRY},
-      ["function", "slot", "datapoint"], write=True, experimental=True)
-def function_assign_datapoint(g: Gpa, function: str, slot: str, datapoint: str, dry_run: bool = False):
-    _experimental()
+       "datapoint": dict(S, description="Name, id or group address"),
+       "replace": dict(B, description="Replace the data point that is linked now"), "dry_run": DRY},
+      ["function", "slot", "datapoint"], write=True)
+def function_assign_datapoint(g: Gpa, function: str, slot: str, datapoint: str, replace: bool = False, dry_run: bool = False):
     r = _find(g.records(g.root + "/channelviews"), function, "function")
     view = _find(g.records(r.links["datapointviews"]), slot, "data point slot")
     col, dp = _find_datapoint(g, datapoint)
     existing = [e["uid"] for a in g.associations(view.links["knxdatapoints"]) for e in a["ends"] if e.get("cat") == "knxdatapoint"]
     if dp.id in existing:
         return dict(unchanged=True, note="already linked")
-    plan = dict(function=r.name, slot=view.name, datapoint=dp.name, already_linked_to=existing)
+    if existing and not replace:
+        raise GpaError(f"slot {view.name!r} is already linked to a data point; pass replace=true to replace it")
+    plan = dict(function=r.name, slot=view.name, datapoint=dp.name, replaces=existing)
+    urn = _slot_urn(g, dp)
     if dry_run:
         return dict(dry_run=True, would_link=plan)
     info = _guard(g, dry_run)
-    own = (f"{g.short(r.links['datapointviews'])}/${view.id}", "datapointview", view.id)
-    other = (f"{g.short(col['href'])}/${dp.id}", "knxdatapoint", dp.id)
-    g.associate(view.links["knxdatapoints"], own, other)
+    if existing:
+        g.unlink(view.links["knxdatapoints"])
+    g.associate(view, "knxdatapoints", f"{col['href']}/${dp.id}", "knxdatapoint", dp.id)
+    view = g.record(r.links["datapointviews"], view.id)
+    g.update(view, set_field(view.xml, "DataPointUrn", urn))
     return dict(linked=plan, **info)
 
 
-@tool("function_create", "EXPERIMENTAL. Create a function (tile) as a copy of an existing one of the same type, with "
-      "a new name, the same location, trade, device and users, and optionally other data points.",
+@tool("function_create", "Create a function (tile) as a copy of an existing one of the same type: new name, same parameters, "
+      "location, trade, device and users. Slots are only linked to the data points given here; the others stay empty.",
       {"like": dict(S, description="Existing function to copy: name or id"), "name": S,
        "datapoints": {"type": "object", "description": "Slot name -> data point (name, id or group address)"},
-       "dry_run": DRY}, ["like", "name"], write=True, experimental=True)
-def function_create(g: Gpa, like: str, name: str, datapoints: dict | None = None, dry_run: bool = False):
-    _experimental()
+       "location": dict(S, description="Place it in this location (name or id) instead of the copied one"),
+       "dry_run": DRY}, ["like", "name"], write=True)
+def function_create(g: Gpa, like: str, name: str, datapoints: dict | None = None, location: str = "", dry_run: bool = False):
     col = g.root + "/channelviews"
     recs = g.records(col)
     src = _find(recs, like, "function")
@@ -543,43 +561,64 @@ def function_create(g: Gpa, like: str, name: str, datapoints: dict | None = None
     src_views = g.records(src.links["datapointviews"])
     targets = {}
     for slot, ref in (datapoints or {}).items():
-        v = _find(src_views, slot, "data point slot")
-        targets[v.name] = _find_datapoint(g, ref)
+        targets[_find(src_views, slot, "data point slot").id] = _find_datapoint(g, ref)
+    urns = {vid: _slot_urn(g, dp) for vid, (_, dp) in targets.items()}
+    links = []
+    for link, cat in (("locations", "typedelement"), ("trades", "typedelement"), ("devices", "device"), ("users", "user")):
+        links += [(link, cat, e["href"], e["uid"]) for a in g.associations(src.links[link]) for e in a["ends"] if e.get("cat") == cat]
+    if location:
+        root_href = {}
+
+        def walk(href):
+            for t in g.records(href):
+                root_href[t.id] = f"{href}/${t.id}"
+                if "typedelements" in t.links:
+                    walk(t.links["typedelements"])
+        walk(g.root + "/typedelements")
+        loc = _find([t["record"] for t in _tree(g) if t["type"] == "Location"], location, "location")
+        links = [x for x in links if x[0] != "locations"] + [("locations", "typedelement", root_href[loc.id], loc.id)]
+    # LogicalName is "<type>-<channel>-<number>"; take the next free number
+    m = re.match(r"(.*-)\d+$", src.get("LogicalName") or "")
+    xml = set_field(src.xml, "EntityName", name)
+    if m:
+        used = [int(x.group(1)) for r in recs for x in [re.match(re.escape(m.group(1)) + r"(\d+)$", r.get("LogicalName") or "")] if x]
+        xml = set_field(xml, "LogicalName", f"{m.group(1)}{max(used) + 1}")
     plan = dict(name=name, type=(src.get("Urn") or "").rsplit(".", 1)[-1], copied_from=src.name,
-                datapoints={k: v[1].name for k, v in targets.items()})
+                datapoints={v.name: (targets[v.id][1].name if v.id in targets else None) for v in src_views}, links=len(links))
     if dry_run:
         return dict(dry_run=True, would_create=plan)
     info = _guard(g, dry_run)
-    steps = []
-    new_id = g.create(col, set_field(src.xml, "EntityName", name))
-    steps.append(f"function created [{new_id}]")
-    new = g.record(col, new_id)
+    new_id = g.create(col, xml)
     try:
-        views = g.records(new.links["datapointviews"])
-        if not views:
-            for v in src_views:
-                g.create(new.links["datapointviews"], v.xml)
-            views = g.records(new.links["datapointviews"])
-            steps.append(f"{len(views)} data point slots created")
-        for link, cat in (("locations", "typedelement"), ("trades", "typedelement"), ("devices", "device"), ("users", "user")):
-            if link not in src.links or link not in new.links:
-                continue
-            have = {e["uid"] for a in g.associations(new.links[link]) for e in a["ends"] if e.get("cat") == cat}
-            for a in g.associations(src.links[link]):
-                for e in a["ends"]:
-                    if e.get("cat") == cat and e["uid"] not in have:
-                        g.associate(new.links[link], (f"{col}/${new_id}", "channelview", new_id), (e["href"], cat, e["uid"]))
-                        steps.append(f"{link}: linked {e['uid']}")
-        for v in views:
-            if v.name in targets:
-                dcol, dp = targets[v.name]
-                g.associate(v.links["knxdatapoints"], (f"{g.short(new.links['datapointviews'])}/${v.id}", "datapointview", v.id),
-                            (f"{g.short(dcol['href'])}/${dp.id}", "knxdatapoint", dp.id))
-                steps.append(f"slot {v.name}: linked {dp.name}")
+        new = g.record(col, new_id)
+        for v in src_views:                              # the service does not create the slots itself
+            vid = g.create(new.links["datapointviews"], set_field(v.xml, "DataPointUrn", urns.get(v.id, "")))
+            if v.id in targets:
+                dcol, dp = targets[v.id]
+                g.associate(g.record(new.links["datapointviews"], vid), "knxdatapoints", f"{dcol['href']}/${dp.id}", "knxdatapoint", dp.id)
+        for link, cat, href, uid in links:
+            g.associate(new, link, href, cat, uid)
     except GpaError as e:
-        return dict(partial=True, id=new_id, done=steps, failed=str(e),
-                    note="The function exists but is incomplete. Finish or delete it in the Project Assistant.", **info)
-    return dict(created=dict(plan, id=new_id), steps=steps, **info)
+        return dict(partial=True, id=new_id, failed=str(e),
+                    note="The tile exists but is incomplete. Remove it with function_delete or in the Project Assistant.", **info)
+    return dict(created=dict(plan, id=new_id), **info)
+
+
+@tool("function_delete", "Delete a function (tile) with its slots and links. The KNX data points it used stay. "
+      "Pass the exact name or id.", {"function": dict(S, description="Exact name or id"), "dry_run": DRY}, ["function"], write=True)
+def function_delete(g: Gpa, function: str, dry_run: bool = False):
+    col = g.root + "/channelviews"
+    hit = [r for r in g.records(col) if function in (r.id, r.name)]
+    if len(hit) != 1:
+        raise GpaError(f"{len(hit)} functions are named exactly {function!r}; pass the exact name or the id")
+    r = hit[0]
+    if dry_run:
+        return dict(dry_run=True, would_delete=dict(id=r.id, name=r.name))
+    info = _guard(g, dry_run)
+    g.delete(r.edit)
+    if any(x.id == r.id for x in g.records(col)):
+        raise GpaError("the service accepted the delete but the function is still there")
+    return dict(deleted=dict(id=r.id, name=r.name), **info)
 
 
 # ================================================================ write tools: logic

@@ -115,6 +115,7 @@ class Record:
         self.etag = m.group(1) if m else None
         self.links: dict[str, str] = {}
         self.link_kinds: dict[str, str] = {}
+        self.link_uaids: dict[str, str] = {}      # association type of a link, needed to create one
         self.edit = None
         for tag in re.findall(r"<link\b[^>]*>", entry_xml):
             a = dict(re.findall(r'(\w+)="([^"]*)"', tag))
@@ -122,6 +123,7 @@ class Record:
                 self.edit = a.get("href")
             elif a.get("qname"):
                 self.links[a["qname"]] = a.get("href", "")
+                self.link_uaids[a["qname"]] = a.get("uaid", "")
                 self.link_kinds[a["qname"]] = "associations" if "associations" in a.get("type", "") else "feed"
 
     @property
@@ -270,14 +272,32 @@ class Gpa:
         if st not in (200, 202, 204):
             raise GpaError(f"delete of {self.short(path)} refused: HTTP {st} {_plain(text)}")
 
-    def associate(self, assoc_path: str, own: tuple[str, str, str], other: tuple[str, str, str]) -> None:
-        """Create an association. Each end is (href, category, uid). EXPERIMENTAL: the request
-        mirrors what the service returns on GET; it has not been confirmed on every GPA version."""
-        ends = "".join(f'<End href="{html.escape(h)}" cat="{c}" uid="{u}" sortindex="" />' for h, c, u in (own, other))
-        body = f'<?xml version="1.0" encoding="utf-8"?><Associations xmlns="{NS}"><Association>{ends}</Association></Associations>'
-        st, _, text = self.request("POST", assoc_path, body, ASSOCIATIONS)
+    def associate(self, rec: Record, link: str, target_href: str, category: str, target_id: str) -> None:
+        """Link `rec` to another record through one of its association links.
+
+        The body names ONLY the other record: the owner follows from the URL. With both ends in the
+        body the service also answers 201 but stores a link from the record to itself, so the
+        result is always read back."""
+        path = rec.links[link]
+        body = (f'<?xml version="1.0" encoding="utf-8"?><Associations xmlns="{NS}"><Association uaid="{rec.link_uaids[link]}">'
+                f'<End href="{html.escape(self.short(target_href))}" cat="{category}" uid="{target_id}" sortindex="" />'
+                '</Association></Associations>')
+        before = {a["uid"] for a in self.associations(path)}
+        st, _, text = self.request("POST", path, body, ASSOCIATIONS)
         if st not in (200, 201, 204):
-            raise GpaError(f"association in {self.short(assoc_path)} refused: HTTP {st} {_plain(text)}")
+            raise GpaError(f"link in {self.short(path)} refused: HTTP {st} {_plain(text)}")
+        new = [a for a in self.associations(path) if a["uid"] not in before]
+        if not any(e.get("uid") == target_id for a in new for e in a["ends"]):
+            for a in new:
+                self.request("DELETE", a["selfurl"])
+            raise GpaError(f"the service stored a wrong link in {self.short(path)}; it was removed again")
+
+    def unlink(self, path: str) -> int:
+        """Remove all associations in a link list; returns how many."""
+        assocs = self.associations(path)
+        for a in assocs:
+            self.delete(a["selfurl"])
+        return len(assocs)
 
     # ---- backup of the working copy
     def working_copy(self) -> str | None:

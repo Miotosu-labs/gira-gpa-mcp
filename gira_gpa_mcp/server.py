@@ -23,7 +23,7 @@ def _tool_list():
     out = []
     for name, t in TOOLS.items():
         out.append({"name": name, "description": t["description"], "inputSchema": t["schema"],
-                    "annotations": {"readOnlyHint": not t["write"], "destructiveHint": name == "record_delete",
+                    "annotations": {"readOnlyHint": not t["write"], "destructiveHint": name in ("record_delete", "function_delete"),
                                     "openWorldHint": False}})
     return out
 

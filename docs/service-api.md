@@ -56,9 +56,19 @@ projects/$P
   from `Location`. *(verified)*
 - **Update:** `PUT <edit link>` with the same entry plus the record's current
   `<etag xmlns="http://service.schema.gira.de/configuration">`. Answer `200`. *(verified)*
-- **Associations:** GPA's client uses the content type `application/xml;type=associations` and
-  deletes by association uid. This server posts the same shape that `GET` returns. *(not verified)*
-- **Delete:** `DELETE` on the edit link. *(not verified)*
+- **Associations (links):** `POST <link href>` with `Content-Type: application/xml;type=associations`
+  and `<Associations><Association uaid="..."><End href cat uid sortindex=""/></Association></Associations>`.
+  `uaid` is the association type from the link element (`l2cv`, `tr2cv`, `cv2kd`, ...). Name **only the
+  other record**. With both ends in the body the service also answers `201`, but stores a link from
+  the record to itself. Always read the list back. *(verified)*
+- **Delete:** `DELETE` on a record's edit link, or on an association's `selfurl`. Answer `200`. Deleting
+  a tile also removes its slots and links; the rows stay in the database marked with an undo id.
+  *(verified for tiles and links)*
+- **New tiles:** creating a `ChannelView` does not create its `DataPointView` slots or any links.
+  Create the slots, link them, then link location, trade, device and users. *(verified)*
+- **Slot reference:** a linked slot also carries `DataPointUrn`, `<device prefix>:<LogicalName of the
+  data point>`. In a real project all 271 linked slots matched, so keep it in step when linking, and
+  do not change the `LogicalName` of a data point that is in use. *(observed)*
 - The open GPA window receives every change and redraws.
 - A record that refers to a missing record makes the window throw an unhandled exception.
   Create in dependency order: data point, then logic blocks, then connections.
@@ -78,7 +88,6 @@ projects/$P
 
 ## Unknown
 
-- Whether creating a `ChannelView` also creates its `DataPointView` slots.
-- The exact request for creating and deleting associations.
+- How GPA assigns `sortindex` (the order of tiles in a room). New links here leave it empty.
 - Behaviour on other GPA versions, with a HomeServer, or with several projects open.
 - Any way to start commissioning.

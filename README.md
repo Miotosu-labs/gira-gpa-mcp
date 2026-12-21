@@ -22,9 +22,9 @@ Early. Developed against **GPA 6.1.2** with a Gira X1, four G1 and an S1.
 | KNX data points: rename, change group addresses | Tested |
 | KNX data points: create | Tested as a preview; the same request built 10 data points in an earlier script |
 | Logic pages: add blocks, set values, draw connections | Tested as a preview; the same requests built 44 blocks and 33 connections in an earlier script. Needs the Logic Editor closed |
-| Tiles: rename, icon, parameters | Tested as a preview only; uses the tested update request |
-| Tiles: create, link data points | **Experimental**, untested, off by default |
-| Deleting records | **Experimental**, untested, off by default |
+| Tiles: create, place in a room, link data points, change parameters, delete | Tested with one tile type (`NumericFloatStatus`, one slot) |
+| Tiles: order within a room | Not set; new tiles have no sort position |
+| Deleting other records (`record_delete`) | **Experimental**, untested, off by default |
 | Commissioning (download to the device) | Not possible; do it in the GPA window |
 
 "Preview" means run with `dry_run`, which does everything except send the write.
@@ -67,7 +67,7 @@ correctly and you have a saved copy of the project.
 | Variable | Effect |
 |---|---|
 | `GPA_MCP_READONLY=1` | All writing tools refuse. |
-| `GPA_MCP_EXPERIMENTAL=1` | Allows the experimental tools (create tile, link data point, delete). |
+| `GPA_MCP_EXPERIMENTAL=1` | Allows the experimental tool `record_delete` (which also needs `GPA_MCP_RAW_WRITE`). |
 | `GPA_MCP_RAW_WRITE=1` | Allows the low-level `record_create` / `record_update` / `record_delete`. |
 | `GPA_MCP_BACKUP_DIR` | Where backups go. Default: `Documents\gpa-mcp-backups`. |
 | `GPA_MCP_NO_AUTO_BACKUP=1` | Skip the automatic backup before the first write of a session. |
@@ -98,7 +98,7 @@ correctly and you have a saved copy of the project.
 | `datapoint_create` / `datapoint_update` | KNX data points |
 | `function_update` | Rename a tile, change icon or parameters |
 | `logic_node_add` / `logic_node_update` / `logic_connect` | Logic blocks and connections |
-| `function_create` / `function_assign_datapoint` | Experimental |
+| `function_create` / `function_assign_datapoint` / `function_delete` | Create a tile as a copy of one of the same type, link its slots, delete it |
 | `record_create` / `record_update` / `record_delete` | Low level, off by default |
 
 Every writing tool takes `dry_run: true` to show what it would do.
