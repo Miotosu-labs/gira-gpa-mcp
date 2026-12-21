@@ -6,7 +6,7 @@ import json
 import sys
 import traceback
 
-from . import __version__
+from . import __version__, analysis  # noqa: F401  (analysis registers its tools)
 from .client import Gpa, GpaError
 from .tools import TOOLS
 
@@ -15,7 +15,8 @@ INSTRUCTIONS = (
     "Reads and edits the project that is open in the Gira Project Assistant (GPA) on this Windows PC. Unofficial. "
     "Call gpa_status first. Every change shows up in the open GPA window at once. Before writing to a logic page, ask "
     "the person to leave the Logic Editor. Use dry_run to preview a change. Ids of new records come from the tool "
-    "result. Downloading to the device (commissioning) is done by the person in the GPA window."
+    "result. logic_validate and project_check find mistakes; run logic_validate after changing a logic page. "
+    "Downloading to the device (commissioning) is done by the person in the GPA window."
 )
 
 
@@ -23,7 +24,7 @@ def _tool_list():
     out = []
     for name, t in TOOLS.items():
         out.append({"name": name, "description": t["description"], "inputSchema": t["schema"],
-                    "annotations": {"readOnlyHint": not t["write"], "destructiveHint": name in ("record_delete", "function_delete"),
+                    "annotations": {"readOnlyHint": not t["write"], "destructiveHint": name in ("record_delete", "function_delete", "logic_node_delete", "logic_disconnect"),
                                     "openWorldHint": False}})
     return out
 

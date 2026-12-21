@@ -78,6 +78,17 @@ projects/$P
 - Writing blocks and connections to a page that the Logic Editor is showing can crash the window
   even with correct ids and order.
 
+## Logic details
+
+- Block libraries are listed under `applications/$APP/filecontainers`; a block names its library in
+  `FileContainerId`. *(observed)*
+- A page runs only if `IsActive` is true and `DeviceId` is a real device. *(from fuetti/gira-gpa-mcp)*
+- Several connections into one input are allowed; any source triggers it. *(from fuetti/gira-gpa-mcp)*
+- Converter blocks (inverter, send-by-change, type converter) can hang on an output without a connection
+  record, linked by `ParentNode`, `PreviousNode` and `NextNode`. *(from fuetti/gira-gpa-mcp)*
+- The type fields of a KNX data point follow from `Knx2GdsTypeMapping.xml` and `knx_master.xml` in GPA's program
+  folder and `definitions.xml` in a device package. *(method from fuetti/gira-gpa-mcp; verified here on 6.1.2)*
+
 ## Storage
 
 - The open project lives in a SQLite working copy named after the session id, under

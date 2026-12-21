@@ -1,5 +1,7 @@
 """Offline tests (no Project Assistant needed): python -m unittest discover tests"""
+import re
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from gira_gpa_mcp import tools
@@ -66,7 +68,7 @@ class Helpers(unittest.TestCase):
         self.assertEqual(p["Description"]["value"], "")
 
     def test_logical_name(self):
-        self.assertEqual(_logical("Kantoor - CO2 - Boven 1000 ppm"), "Kantoor-CO2-Boven1000ppm")
+        self.assertEqual(_logical("Office - CO2 - Above 1000 ppm"), "Office-CO2-Above1000ppm")
 
 
 class FakeGpa(Gpa):
@@ -130,6 +132,16 @@ class Protocol(unittest.TestCase):
         self.assertTrue(r["isError"])
         r = server.handle({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "gpa_status", "arguments": {"x": 1}}})
         self.assertTrue(r["isError"])
+
+
+class Docs(unittest.TestCase):
+    def test_readme_names_every_tool_and_setting(self):
+        root = Path(__file__).resolve().parent.parent
+        readme = (root / "README.md").read_text(encoding="utf-8")
+        self.assertEqual([n for n in TOOLS if f"`{n}`" not in readme], [])
+        code = "".join(p.read_text(encoding="utf-8") for p in (root / "gira_gpa_mcp").rglob("*.py"))
+        settings = set(re.findall(r"\b(?:GPA_MCP|GPA|GIRA)_[A-Z_]+[A-Z]\b", code)) - {"GPA_PORT_ERRORS"}
+        self.assertEqual([n for n in sorted(settings) if n not in readme], [])
 
 
 if __name__ == "__main__":

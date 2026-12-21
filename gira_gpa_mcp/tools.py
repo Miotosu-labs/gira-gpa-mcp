@@ -7,9 +7,11 @@ import os
 import re
 
 from .client import Gpa, GpaError, Record, field, set_field, redact, ga_to_int, ga_to_text, root_name
+from .third_party.fuetti import dpt as dpt_types
 
 TOOLS: dict[str, dict] = {}
 _state = {"backup_done": None}
+ZERO_ID = "00000000-0000-0000-0000-000000000000"
 
 
 def tool(name, description, properties=None, required=(), write=False, experimental=False):
@@ -416,27 +418,65 @@ def _logical(name: str) -> str:
     return re.sub(r"[^A-Za-z0-9_-]", "", name.replace(" ", "")) or "DataPoint"
 
 
-@tool("datapoint_create", "Create a KNX data point on a device. The value type is copied from an existing data point "
-      "(`like`), so pick one with the same DPT, e.g. another 1-bit switch or another 2-byte float.",
-      {"name": S, "like": dict(S, description="Existing data point to copy the type from: name, id or group address"),
+def _unique_logical(name: str, used: set) -> str:
+    base = _logical(name)
+    n, cand = 2, base
+    while cand in used:
+        cand, n = f"{base}-{n}", n + 1
+    return cand
+
+
+@tool("datapoint_create", "Create a KNX data point on a device. Give the type either as `dpt` (e.g. '9.001', see "
+      "datapoint_type_list) or by copying it from an existing data point (`like`).",
+      {"name": S, "dpt": dict(S, description="KNX data point type, e.g. 1.001, 5.001, 9.001, 14.x"),
+       "like": dict(S, description="Existing data point to copy the type from: name, id or group address"),
        "write_ga": dict(S, description="Group address written to, e.g. 1/4/30"),
-       "read_ga": dict(S, description="Group address read / listened to"), "dry_run": DRY},
-      ["name", "like"], write=True)
-def datapoint_create(g: Gpa, name: str, like: str, write_ga: str = "", read_ga: str = "", dry_run: bool = False):
+       "read_ga": dict(S, description="Group address read / listened to"),
+       "device": dict(S, description="Device name or id; only needed with dpt when several devices have KNX data points"),
+       "dry_run": DRY}, ["name"], write=True)
+def datapoint_create(g: Gpa, name: str, dpt: str = "", like: str = "", write_ga: str = "", read_ga: str = "", device: str = "",
+                     dry_run: bool = False):
     if not (write_ga or read_ga):
         raise GpaError("give write_ga, read_ga or both")
-    col, tmpl = _find_datapoint(g, like)
+    if bool(dpt) == bool(like):
+        raise GpaError("give either dpt or like")
     w, r_ = ga_to_int(write_ga), ga_to_int(read_ga)
-    for _, r in _all_datapoints(g):
+    pts = _all_datapoints(g)
+    for _, r in pts:
         if r.name == name:
             raise GpaError(f"a data point named {name!r} already exists [{r.id}]")
-    xml = tmpl.xml
-    for k, v in (("EntityName", name), ("LogicalName", _logical(name)), ("ReadGroupAddress", r_), ("WriteGroupAddress", w),
+    if like:
+        col, tmpl = _find_datapoint(g, like, device or None)
+        xml = tmpl.xml
+    else:
+        cols = _dp_collections(g, device or None)
+        if len(cols) != 1:
+            raise GpaError("choose a device: " + ", ".join(c["device"].name for c in _dp_collections(g)))
+        col = cols[0]
+        # any existing data point serves as the frame of the record; everything that depends on the type is replaced
+        tmpl = next((r for c, r in pts if c["href"] == col["href"]), None)
+        if tmpl is None:
+            raise GpaError("this device has no KNX data point yet; create the first one in the Project Assistant")
+        xml = tmpl.xml
+        try:
+            fields = dpt_types.xml_fields(dpt)
+        except dpt_types.DptError as e:
+            raise GpaError(str(e)) from e
+        for k, v in {**fields, "Enabled": "true", "Visible": "true", "Value": "", "LastValue": "", "DefaultValue": ""}.items():
+            xml = set_field(xml, k, v)
+    logical = _unique_logical(name, {r.get("LogicalName") for _, r in pts})
+    for k, v in (("EntityName", name), ("LogicalName", logical), ("ReadGroupAddress", r_), ("WriteGroupAddress", w),
                  ("ReadOperation", "true" if r_ else "false"), ("WriteOperation", "true" if w else "false"),
                  ("ListenerGroupAddresses", "")):
         xml = set_field(xml, k, v)
-    plan = dict(name=name, write_ga=ga_to_text(w), read_ga=ga_to_text(r_), type_from=tmpl.name, dpt=tmpl.get("DataTypeKnxString"),
+    plan = dict(name=name, write_ga=ga_to_text(w), read_ga=ga_to_text(r_), dpt=field(xml, "DataTypeKnxString"),
                 device=col["device"].name)
+    if like:
+        plan["type_from"] = tmpl.name
+    wanted = {str(w), str(r_)} - {"0"}
+    same = [r.name for _, r in pts if wanted & {r.get("ReadGroupAddress"), r.get("WriteGroupAddress")}]
+    if same:
+        plan["same_address_already_used_by"] = same[:10]
     if dry_run:
         return dict(dry_run=True, would_create=plan)
     info = _guard(g, dry_run)
@@ -680,10 +720,11 @@ def logic_node_add(g: Gpa, page: str, like: str, x: float, y: float, logic_edito
 @tool("logic_connect", "Draw a connection between two blocks on a logic page: from an output port to an input port.",
       {"page": dict(S, description="Name or id"), "from_node": S, "from_port": dict(S, description="Output name, e.g. 'Output'"),
        "to_node": S, "to_port": dict(S, description="Input name, e.g. 'Input' or 'Trigger'"),
-       "logic_editor_closed": EDITOR, "dry_run": DRY},
+       "allow_multiple": dict(B, description="Also connect when the input already has a connection. GPA allows this: any "
+                              "source triggers it"), "logic_editor_closed": EDITOR, "dry_run": DRY},
       ["page", "from_node", "from_port", "to_node", "to_port", "logic_editor_closed"], write=True)
 def logic_connect(g: Gpa, page: str, from_node: str, from_port: str, to_node: str, to_port: str,
-                  logic_editor_closed: bool, dry_run: bool = False):
+                  logic_editor_closed: bool, allow_multiple: bool = False, dry_run: bool = False):
     if not logic_editor_closed:
         raise GpaError("leave the Logic Editor in the Project Assistant first, then call again with logic_editor_closed=true")
     _, p = _find_page(g, page)
@@ -697,7 +738,11 @@ def logic_connect(g: Gpa, page: str, from_node: str, from_port: str, to_node: st
         raise GpaError(f"target block has no input {to_port!r}: {[i['name'] for i in _ports(dst.xml, 'Inputs')]}")
     for c in g.records(p.links["logicconnections"]):
         if (c.get("To"), c.get("ToName")) == (to_node, to_port):
-            raise GpaError(f"input {to_port!r} of the target block is already connected [{c.id}]")
+            if (c.get("From"), c.get("FromName")) == (from_node, from_port):
+                raise GpaError(f"this connection already exists [{c.id}]")
+            if not allow_multiple:
+                raise GpaError(f"input {to_port!r} of the target block is already connected [{c.id}]; pass "
+                               "allow_multiple=true to add another source")
     plan = {"from": f"{_node_view(src)['name']}.{from_port}", "to": f"{_node_view(dst)['name']}.{to_port}"}
     if dry_run:
         return dict(dry_run=True, would_connect=plan)
@@ -742,6 +787,87 @@ def logic_node_update(g: Gpa, page: str, node: str, logic_editor_closed: bool, x
     info = _guard(g, dry_run)
     g.update(r, xml)
     return dict(updated=r.id, **info)
+
+
+def _need_closed(logic_editor_closed: bool):
+    if not logic_editor_closed:
+        raise GpaError("leave the Logic Editor in the Project Assistant first, then call again with logic_editor_closed=true")
+
+
+@tool("logic_page_create", "Create an empty logic page as a draft: it belongs to no device and does not run. Assign it to a "
+      "device in the Project Assistant after checking it.", {"name": S, "logic_editor_closed": EDITOR, "dry_run": DRY},
+      ["name", "logic_editor_closed"], write=True)
+def logic_page_create(g: Gpa, name: str, logic_editor_closed: bool, dry_run: bool = False):
+    from .client import now, NS
+    _need_closed(logic_editor_closed)
+    if not name.strip():
+        raise GpaError("give the page a name")
+    pages = _logic_pages(g)
+    if any((p.get("LogicPageName") or p.name) == name for _, p in pages):
+        raise GpaError(f"a logic page named {name!r} already exists")
+    cols = {c for c, _ in pages}
+    if len(cols) != 1:
+        raise GpaError("create the first logic page in the Project Assistant; new ones are placed next to it")
+    if dry_run:
+        return dict(dry_run=True, would_create=dict(name=name, state="draft"))
+    info = _guard(g, dry_run)
+    index = max([int(p.get("SmartIndex")) for _, p in pages if (p.get("SmartIndex") or "").isdigit()] or [0]) + 1
+    n, t = html.escape(name, quote=False), now()
+    xml = (f'<conf:Logicpage xmlns:conf="{NS}"><conf:EntityId>{ZERO_ID}</conf:EntityId><conf:EntityName>{n}</conf:EntityName>'
+           f"<conf:Created>{t}</conf:Created><conf:LastModified>{t}</conf:LastModified><conf:Author>{html.escape(g.user)}</conf:Author>"
+           f"<conf:LogicPageName>{n}</conf:LogicPageName><conf:SmartIndex>{index}</conf:SmartIndex><conf:DeviceId>{ZERO_ID}</conf:DeviceId>"
+           "<conf:IsActive>True</conf:IsActive><conf:Tags></conf:Tags></conf:Logicpage>")
+    return dict(created=dict(id=g.create(cols.pop(), xml), name=name, state="draft"), **info)
+
+
+def _remove_connection(g: Gpa, p: Record, c: Record) -> None:
+    """Delete a connection and clear IsConnected on ports that have no other connection left."""
+    g.delete(c.edit)
+    rest = g.records(p.links["logicconnections"])
+    for block, end, end_name in (("Outputs", "From", "FromName"), ("Inputs", "To", "ToName")):
+        node, port = c.get(end), c.get(end_name)
+        if any((x.get(end), x.get(end_name)) == (node, port) for x in rest):
+            continue
+        r = next((n for n in g.records(p.links["logicnodes"]) if n.id == node), None)
+        if r is not None:
+            xml = _set_port_attr(r.xml, block, port, "IsConnected", "False")
+            if xml != r.xml:
+                g.update(r, xml)
+
+
+@tool("logic_disconnect", "Remove one connection from a logic page.",
+      {"page": dict(S, description="Name or id"), "connection": dict(S, description="Connection id, see logic_page_get"),
+       "logic_editor_closed": EDITOR, "dry_run": DRY}, ["page", "connection", "logic_editor_closed"], write=True)
+def logic_disconnect(g: Gpa, page: str, connection: str, logic_editor_closed: bool, dry_run: bool = False):
+    _need_closed(logic_editor_closed)
+    _, p = _find_page(g, page)
+    c = g.record(p.links["logicconnections"], connection)
+    if dry_run:
+        return dict(dry_run=True, would_remove=dict(id=c.id, from_port=c.get("FromName"), to_port=c.get("ToName")))
+    info = _guard(g, dry_run)
+    _remove_connection(g, p, c)
+    return dict(removed=c.id, **info)
+
+
+@tool("logic_node_delete", "Delete a block from a logic page. Its connections are removed first.",
+      {"page": dict(S, description="Name or id"), "node": dict(S, description="Block id"), "logic_editor_closed": EDITOR,
+       "dry_run": DRY}, ["page", "node", "logic_editor_closed"], write=True)
+def logic_node_delete(g: Gpa, page: str, node: str, logic_editor_closed: bool, dry_run: bool = False):
+    _need_closed(logic_editor_closed)
+    _, p = _find_page(g, page)
+    r = g.record(p.links["logicnodes"], node)
+    others = [n for n in g.records(p.links["logicnodes"]) if node in (n.get("ParentNode"), n.get("PreviousNode"), n.get("NextNode"))]
+    if others or (r.get("IsConverter") or "").lower() == "true":
+        raise GpaError("this block has or is a converter on an output; remove it in the Logic Editor")
+    conns = [c for c in g.records(p.links["logicconnections"]) if node in (c.get("From"), c.get("To"))]
+    plan = dict(id=r.id, name=r.get("NodeName"), connections=[c.id for c in conns])
+    if dry_run:
+        return dict(dry_run=True, would_delete=plan)
+    info = _guard(g, dry_run)
+    for c in conns:
+        _remove_connection(g, p, c)
+    g.delete(g.record(p.links["logicnodes"], node).edit)
+    return dict(deleted=plan, **info)
 
 
 # ================================================================ raw writes (off by default)

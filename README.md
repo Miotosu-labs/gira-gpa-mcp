@@ -1,40 +1,44 @@
 # gira-gpa-mcp
 
-An **unofficial** MCP server for the Gira Project Assistant (GPA). It lets an AI assistant read and
-edit the project you have open in GPA: tiles, KNX data points, rooms and logic pages for the
-Gira X1, G1 and related devices.
+An **unofficial** MCP server for the Gira Project Assistant (GPA). It lets an AI assistant read, check and
+edit the project you have open in GPA: tiles, KNX data points, rooms and logic pages for the Gira X1, G1
+and related devices.
 
-Building a Gira visualisation by hand means a lot of clicking. With this server you can ask for
-things like "add a CO2 alert for every room", "show me every tile that uses 1/4/30" or "rename
-these twenty data points", and review the result in the GPA window.
+Building a Gira visualisation by hand means a lot of clicking. With this server you can ask for things like
+"add a CO2 alert for every room", "what happens when 1/4/30 sends?" or "which data points are left over?",
+and see the result in the GPA window.
 
-> **Not affiliated with Gira.** "Gira" is a trademark of Gira Giersiepen GmbH & Co. KG. This project
-> uses an interface that Gira does not document or support. It can break with any GPA update, and
-> a wrong write can crash the GPA window. Read [Safety](#safety) before you let it write.
+> **Not affiliated with Gira.** "Gira" is a trademark of Gira Giersiepen GmbH & Co. KG. This project uses an
+> interface that Gira does not document or support. It can break with any GPA update, and a wrong write can
+> crash the GPA window. Read [Safety](#safety) before you let it write.
 
-## Status
+**Contents:** [How it works](#how-it-works) · [Requirements](#requirements) · [Install](#install) ·
+[First steps](#first-steps) · [Examples](#examples) · [Tools](#tools) · [Check codes](#check-codes) ·
+[Settings](#settings) · [Safety](#safety) · [What has been tested](#what-has-been-tested) ·
+[Troubleshooting](#troubleshooting) · [Development](#development) · [Thanks](#thanks) · [Licence](#licence)
 
-Early. Developed against **GPA 6.1.2** with a Gira X1, four G1 and an S1.
+## How it works
 
-| Area | State |
-|---|---|
-| Reading (project, devices, rooms, tiles, data points, logic, change log) | Tested |
-| KNX data points: rename, change group addresses | Tested |
-| KNX data points: create | Tested as a preview; the same request built 10 data points in an earlier script |
-| Logic pages: add blocks, set values, draw connections | Tested as a preview; the same requests built 44 blocks and 33 connections in an earlier script. Needs the Logic Editor closed |
-| Tiles: create, place in a room, link data points, change parameters, delete | Tested with one tile type (`NumericFloatStatus`, one slot) |
-| Tiles: order within a room | Not set; new tiles have no sort position |
-| Deleting other records (`record_delete`) | **Experimental**, untested, off by default |
-| Commissioning (download to the device) | Not possible; do it in the GPA window |
+```mermaid
+flowchart LR
+  A["AI assistant"] <-->|MCP over stdio| B["gira-gpa-mcp"]
+  B <-->|"HTTP on 127.0.0.1"| C["GPA Windows service"]
+  D["GPA window"] <--> C
+  D -->|"commissioning, by you"| E["Gira X1 / G1"]
+```
 
-"Preview" means run with `dry_run`, which does everything except send the write.
+The GPA window is a front end for a Windows service. The service offers the open project on a local port.
+This server finds that port, reads the project and writes changes back the way the window does, so you see
+them in the window at once.
 
-If you try it on another GPA version or device, please open an issue and say what worked.
+It never contacts your X1, G1 or KNX bus. Downloading the project to a device stays your own step in GPA.
+The interface is described in [docs/service-api.md](docs/service-api.md).
 
 ## Requirements
 
 - Windows with the Gira Project Assistant installed, and **your project open in it**.
 - Python 3.10 or newer. No other packages are needed.
+- An MCP client, such as Claude Code or Claude Desktop, on the same PC.
 
 ## Install
 
@@ -44,7 +48,13 @@ cd gira-gpa-mcp
 python -m unittest discover tests
 ```
 
-Add it to your MCP client. For Claude Desktop or Claude Code (`mcpServers` in the config):
+**Claude Code**
+
+```
+claude mcp add gira-gpa --env GPA_MCP_READONLY=1 --env PYTHONPATH=C:\path\to\gira-gpa-mcp -- python -m gira_gpa_mcp
+```
+
+**Claude Desktop** and other clients that use an `mcpServers` block:
 
 ```json
 {
@@ -52,31 +62,58 @@ Add it to your MCP client. For Claude Desktop or Claude Code (`mcpServers` in th
     "gira-gpa": {
       "command": "python",
       "args": ["-m", "gira_gpa_mcp"],
-      "cwd": "C:\\path\\to\\gira-gpa-mcp",
-      "env": { "GPA_MCP_READONLY": "1" }
+      "env": {
+        "PYTHONPATH": "C:\\path\\to\\gira-gpa-mcp",
+        "GPA_MCP_READONLY": "1"
+      }
     }
   }
 }
 ```
 
-Start read-only, as shown. Remove `GPA_MCP_READONLY` once you have seen it read your project
-correctly and you have a saved copy of the project.
+Both examples start read-only. Remove `GPA_MCP_READONLY` once you have seen it read your project correctly
+and you have an exported copy of the project.
 
-## Settings (environment variables)
+## First steps
 
-| Variable | Effect |
+1. Open your project in GPA.
+2. Ask your assistant to call `gpa_status`. It should name your project.
+3. Ask for `project_check` to see leftovers and mistakes.
+4. Before the first change, export your project in GPA.
+5. Ask for a change with a preview first (`dry_run`), look at it, then let it write.
+6. Look at the result in GPA, run GPA's own project check, and commission.
+
+## Examples
+
+| You ask | Tools the assistant would use |
 |---|---|
-| `GPA_MCP_READONLY=1` | All writing tools refuse. |
-| `GPA_MCP_EXPERIMENTAL=1` | Allows the experimental tool `record_delete` (which also needs `GPA_MCP_RAW_WRITE`). |
-| `GPA_MCP_RAW_WRITE=1` | Allows the low-level `record_create` / `record_update` / `record_delete`. |
-| `GPA_MCP_BACKUP_DIR` | Where backups go. Default: `Documents\gpa-mcp-backups`. |
-| `GPA_MCP_NO_AUTO_BACKUP=1` | Skip the automatic backup before the first write of a session. |
-| `GPA_USER` | Name recorded as "Author" on changed records. Default: your Windows user name. |
-| `GPA_PORT` | Which project to use when several are open. |
+| "Which tiles are in the kitchen, and what do they use?" | `location_list`, `function_list`, `function_get` |
+| "What can happen when 1/4/30 sends a telegram?" | `logic_trace` (`from`) |
+| "Why did the fan switch on? It listens to 0/2/50." | `logic_trace` (`to`) |
+| "Draw the logic page 'Alerts'." | `logic_page_graph` |
+| "What does the Hysteresis block do?" | `logic_block_help` |
+| "Can I delete this data point?" | `datapoint_usage` |
+| "Add a kWh tile for the washing machine." | `datapoint_create` (`dpt` 13.013), `function_create` |
+| "Build a CO2 alert like the one in the office for the bedroom." | `datapoint_create`, `logic_node_add`, `logic_connect`, `logic_validate` |
+
+A preview of a new data point:
+
+```
+datapoint_create {"name": "Washing machine energy", "dpt": "13.013", "read_ga": "0/7/4", "dry_run": true}
+
+{"dry_run": true,
+ "would_create": {"name": "Washing machine energy", "write_ga": null, "read_ga": "0/7/4",
+                  "dpt": "13.013 DPT_ActiveEnergy_kWh", "device": "Gira X1"}}
+```
+
+If other data points already use that address, the preview names them.
 
 ## Tools
 
-**Read**
+Things can be named by id or by name; data points also by group address. If a name fits more than one, the
+tool lists the candidates instead of guessing.
+
+### Look around
 
 | Tool | What it does |
 |---|---|
@@ -84,75 +121,189 @@ correctly and you have a saved copy of the project.
 | `project_get_info` | Devices, counts, logic pages, users |
 | `device_list` | Devices and their channel types |
 | `location_list` | Building structure and trades |
-| `function_list` / `function_get` | Tiles; one tile with parameters, data points, room, users |
+| `function_list` | Tiles, filtered by name, type or room |
+| `function_get` | One tile: parameters, data points, room, trade, users |
 | `datapoint_list` | KNX data points by name or group address |
-| `logic_page_list` / `logic_page_get` | Logic pages; blocks, ports, connections, dangling connections |
+| `datapoint_type_list` | KNX data point types your GPA knows, with unit and range |
+| `logic_page_list` | Logic pages with their state and size |
+| `logic_page_get` | Blocks, ports and connections of one page |
 | `change_log_get` | The project's own change log |
-| `record_list` / `record_get` | Any collection of the service, as raw records |
+| `record_list`, `record_get` | Low level: any collection of the service as raw records |
 
-**Write**
+### Check and understand
+
+| Tool | What it does |
+|---|---|
+| `project_check` | Leftovers and contradictions in the whole project, plus the logic findings |
+| `logic_validate` | Mistakes on logic pages, each with a [code](#check-codes) |
+| `logic_trace` | What a group address can cause, or what can make the logic send on it |
+| `logic_address_list` | Every group address the running logic uses |
+| `logic_page_graph` | A logic page as a Mermaid flowchart |
+| `logic_block_help` | Gira's help text for a logic block, from your own GPA installation |
+| `datapoint_usage` | Which tiles and logic blocks use a data point |
+
+Traces are structural. They show what *can* happen; thresholds, delays and conditions are not evaluated.
+"Unused" means not used by a tile or a logic page. Timers, scenes and other channels are not searched.
+
+### Change
+
+Every tool here except `backup_create` takes `dry_run: true` to show what it would do.
 
 | Tool | What it does |
 |---|---|
 | `backup_create` | Checked copy of the open project's working database |
-| `datapoint_create` / `datapoint_update` | KNX data points |
+| `datapoint_create` | New KNX data point, by type (`dpt`) or as a copy of an existing one (`like`) |
+| `datapoint_update` | Rename, or change group addresses |
+| `function_create` | New tile as a copy of one of the same type, with its slots and links |
 | `function_update` | Rename a tile, change icon or parameters |
-| `logic_node_add` / `logic_node_update` / `logic_connect` | Logic blocks and connections |
-| `function_create` / `function_assign_datapoint` / `function_delete` | Create a tile as a copy of one of the same type, link its slots, delete it |
-| `record_create` / `record_update` / `record_delete` | Low level, off by default |
+| `function_assign_datapoint` | Link a data point to a slot of a tile, or replace it |
+| `function_delete` | Delete a tile; its data points stay |
+| `logic_page_create` | New empty page as a draft that does not run |
+| `logic_node_add`, `logic_node_update`, `logic_node_delete` | Add, change or delete a block |
+| `logic_connect`, `logic_disconnect` | Draw or remove a connection |
+| `record_create`, `record_update`, `record_delete` | Low level, off by default |
 
-Every writing tool takes `dry_run: true` to show what it would do.
+Known limits: new blocks and tiles are copies, so the project must already contain one of that kind. New
+tiles get no position within their room. Converter blocks attached to an output can only be changed in GPA.
+
+## Check codes
+
+`logic_validate` reports errors (E), warnings (W) and, with `include_info`, notes (I). The rules come from
+[fuetti's project](#thanks), where they were tuned on real projects.
+
+| Code | Meaning |
+|---|---|
+| E001, E002 | Connection to a missing block or port |
+| E003, E007 | Data point missing, or block without a data point |
+| E004 | Block library missing from the project |
+| E005 | Duplicate connection id |
+| E006 | Feedback loop within a page |
+| E008 | Converter attached to nothing |
+| E009, E010 | Input not connected, or parameter not set |
+| E011, E012 | Connection on a hidden port, or between types that do not fit |
+| W001, W002 | A port's "connected" mark does not match the connections |
+| W003, W015, W016 | Data point not writable or readable, disabled, or without a group address |
+| W005, W013, W014 | Block connected to nothing, dead branch, or never triggered |
+| W008 | Loop across data points and pages |
+| W010, W012 | Connected input hidden by the input count, or port type differs from the data point |
+| W017 | Switch that can only ever be set to on |
+| I001 to I009 | Worth knowing, often intentional |
+
+This does not replace GPA's own project check, which also knows device limits and rules inside the blocks.
+
+## Settings
+
+Environment variables:
+
+| Variable | Effect |
+|---|---|
+| `GPA_MCP_READONLY=1` | All tools that change the project refuse. |
+| `GPA_MCP_RAW_WRITE=1` | Allows `record_create` and `record_update`. |
+| `GPA_MCP_EXPERIMENTAL=1` | Together with `GPA_MCP_RAW_WRITE`: allows `record_delete`. |
+| `GPA_MCP_BACKUP_DIR` | Where backups go. Default: `Documents\gpa-mcp-backups`. |
+| `GPA_MCP_NO_AUTO_BACKUP=1` | Skips the automatic backup before the first write of a session. |
+| `GPA_USER` | Name recorded as "Author" on changed records. Default: your Windows user name. |
+| `GPA_PORT` | Which project to use when several are open. `gpa_status` lists the ports. |
+| `GPA_HELP_DIR` | GPA's `Help` folder, if it is not found by itself. |
+| `GIRA_GPA_DIR`, `GIRA_META_PACKAGE` | GPA's program folder and a device package, if the data point types are not found. |
 
 ## Safety
 
-Each rule here comes from something that went wrong during development.
+Most of these rules come from something that went wrong during development.
 
-1. **Save a copy of your project first** (GPA: export the project). The server also copies the
-   working database before the first write of every session, but a GPA export is the backup you
-   know how to restore.
-2. **Changes are live.** Every write appears in the open GPA window at once and becomes part of
-   the project when GPA saves. There is no undo through this server.
-3. **Leave the Logic Editor before logic writes.** Writing blocks and connections to a page that
-   the editor is showing made the window throw "The source logic node of the connection could
-   not be found" and close. The data was fine after restarting GPA, but you lose your place. The
-   logic tools therefore demand `logic_editor_closed: true`.
-4. **Never refer to something that does not exist.** A connection to a missing block, or a block
-   pointing at a missing data point, throws an unhandled exception in the window. The tools check
-   this; the raw tools cannot.
-5. **The service picks the ids.** It ignores the id you send for a new record. Always use the id a
-   tool returns.
-6. **Only the project's HTTP port is used.** The service also listens on raw socket ports
-   (notifications, client intercom). Sending HTTP to those crashed the Windows service, and
-   restarting it needs administrator rights. The server only contacts ports that Windows lists for
-   `http.sys` on 127.0.0.1 and only under `/service/configuration/`.
-7. **Secrets are masked.** Passwords, PINs, keys and e-mail addresses in records are replaced by
-   `***` before a tool returns them.
-8. **Check before you commission.** Run the project check in GPA and look at what changed before
-   downloading to a device.
+1. **Export your project first.** The server also copies the working database before the first write of every
+   session, but a GPA export is the backup you know how to restore. Both contain your whole project,
+   including any passwords stored in it, so keep them private.
+2. **Changes are live.** Every write appears in the open GPA window at once and becomes part of the project
+   when GPA saves. This server has no undo.
+3. **Leave the Logic Editor before logic writes.** Writing to a page that the editor is showing made the
+   window close with an error. The logic tools therefore ask for `logic_editor_closed: true`.
+4. **Nothing may refer to something that does not exist.** Such a record crashes the window. The normal tools
+   check this; the raw tools cannot.
+5. **Only the project's own port is used.** Sending HTTP to the service's other ports crashed it, and
+   restarting it needs administrator rights.
+6. **Secrets are masked.** Known password, PIN, key and e-mail fields are replaced by `***`. Names, rooms and
+   group addresses are not, so your assistant's provider will see those.
+7. **Check before you commission.** Alarms, heating and access may depend on this project. Run GPA's project
+   check and test what you changed.
 
-Also read the licence terms of the Gira Project Assistant yourself and decide whether this kind of
-use is acceptable for you. Use at your own risk.
+Also read the licence terms of the Gira Project Assistant and decide whether this kind of use is acceptable
+for you. Use at your own risk.
 
-## How it works
+## What has been tested
 
-The GPA window is a front end for a Windows service (`GPAService`). For each open project the
-service serves the project as Atom/XML over HTTP on a local port. This server finds that port,
-reads the feeds and writes records back the way the window does. Details:
-[docs/service-api.md](docs/service-api.md).
+Developed against **GPA 6.1.2** and one real project with a Gira X1, G1 panels and an S1. "Live" means on that
+project, "simulated" means against a stand-in for the service in the test suite.
 
-## Related project
+| Area | State |
+|---|---|
+| Reading, `project_check`, `logic_validate`, `logic_trace` and the other analysis tools | Live |
+| Data point types | Derived fields match GPA's own for all 338 data points compared. Types 2.x and dates cannot be derived and are refused |
+| `datapoint_update`: rename | Live |
+| Tiles: create, link, change, delete | Live, with one tile type (`NumericFloatStatus`, one slot) |
+| `datapoint_create` with `like`, `logic_node_add`, `logic_connect` | Live previews; the same requests built a working page of 44 blocks in an earlier script |
+| `datapoint_create` with `dpt`, `logic_page_create` | Live previews and simulated writes |
+| `logic_disconnect`, `logic_node_delete` | Simulated only |
+| `logic_node_update` | Not tested as a write |
+| `record_create`, `record_update`, `record_delete` | Not tested |
 
-[fuetti/gira-gpa-mcp](https://github.com/fuetti/gira-gpa-mcp) has the same name but is a separate,
-independent project. According to its README it analyses, validates and edits logic pages from a
-project file or from the project running on an X1, saves edits to a new file, and has an
-experimental upload to the X1. This project instead works on the project that is open in the
-Project Assistant, including tiles and data points, and never contacts the X1 itself.
+If you try it with another GPA version or device, please open an issue and say what worked.
 
-## Contributing
+## Troubleshooting
 
-Reports from other GPA versions and devices (HomeServer, X1 only, L1) are the most useful thing
-right now. Please never post a real project file, passwords or remote access ids in an issue.
+| Problem | What to do |
+|---|---|
+| "No project is open" | Open the project in GPA. If it is open, check that the Windows service `GPAService` is running. |
+| "Several projects are open" | Close one, or set `GPA_PORT`. |
+| "The automatic backup failed" | Nothing was changed. Check that the backup folder exists and is writable. |
+| "Several data points match" | Use the full name or the id from the message. |
+| The GPA window closed with an error | Start GPA and open the project again. Look at the result before writing more. |
+| The client cannot start the server | Check that `PYTHONPATH` points to the folder you cloned and that `python --version` works. |
+
+## Development
+
+```
+python -m unittest discover tests
+```
+
+The tests do not need GPA and use made-up data only.
+
+| File | Content |
+|---|---|
+| `gira_gpa_mcp/client.py` | Finding the port, reading and writing records, backup |
+| `gira_gpa_mcp/tools.py` | Reading and changing |
+| `gira_gpa_mcp/logic.py`, `analysis.py` | Live logic model, checks, traces, help |
+| `gira_gpa_mcp/server.py` | MCP over stdio |
+| `gira_gpa_mcp/third_party/fuetti/` | Code from fuetti's project, with its licence |
+
+Reports from other GPA versions and devices are the most useful contribution right now. Please never post a
+real project file, passwords or remote access ids in an issue.
+
+## Thanks
+
+Many thanks to **[fuetti](https://github.com/fuetti)** for
+[fuetti/gira-gpa-mcp](https://github.com/fuetti/gira-gpa-mcp), a separate project that happens to have the same
+name. This project builds on its work and includes parts of it under the MIT licence:
+
+- the logic checks and their codes
+- tracing group addresses through the logic
+- deriving data point types from the GPA installation
+- turning GPA's help pages into text
+
+The ideas for the page graph and for draft pages also come from there. What was changed is noted at the top of
+each file in [`third_party/fuetti`](gira_gpa_mcp/third_party/fuetti). Any mistakes in how it is used here are ours.
+
+Which one should you use?
+
+| | fuetti/gira-gpa-mcp | This project |
+|---|---|---|
+| Works on | A project file, or the project on an X1 | The project open in GPA |
+| Covers | Logic pages and the data points they use | Tiles, rooms, data points and logic pages |
+| Edits go to | A new file; experimental upload to the X1 | The open project |
+| Live values from the X1 | Yes | No |
+| GPA must be running | No | Yes |
 
 ## Licence
 
-MIT. See [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE). The files in `gira_gpa_mcp/third_party/fuetti` are copyright (c) 2026 fuetti, also
+MIT, see [their licence](gira_gpa_mcp/third_party/fuetti/LICENSE).
