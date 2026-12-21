@@ -140,6 +140,14 @@ service serves the project as Atom/XML over HTTP on a local port. This server fi
 reads the feeds and writes records back the way the window does. Details:
 [docs/service-api.md](docs/service-api.md).
 
+## Related project
+
+[fuetti/gira-gpa-mcp](https://github.com/fuetti/gira-gpa-mcp) has the same name but is a separate,
+independent project. According to its README it analyses, validates and edits logic pages from a
+project file or from the project running on an X1, saves edits to a new file, and has an
+experimental upload to the X1. This project instead works on the project that is open in the
+Project Assistant, including tiles and data points, and never contacts the X1 itself.
+
 ## Contributing
 
 Reports from other GPA versions and devices (HomeServer, X1 only, L1) are the most useful thing
