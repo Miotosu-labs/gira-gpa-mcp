@@ -25,6 +25,7 @@ import uuid
 
 BASE_PATH = "/service/configuration/"
 FIXED_PORTS = {49149, 49150}          # manager and default instance: no project behind them
+_chosen: dict = {}                      # "port" and "id" of the project opened with open_project, for later calls
 ATOM_ENTRY = "application/atom+xml;type=entry"
 ASSOCIATIONS = "application/xml;type=associations"
 NS = "http://service.schema.gira.de/configuration"
@@ -101,7 +102,57 @@ def discover_ports() -> list[int]:
                              capture_output=True, text=True, timeout=30).stdout
     except (OSError, subprocess.SubprocessError) as e:
         raise GpaError(f"could not ask Windows for the service ports (netsh): {e}") from e
-    return sorted({int(p) for p in re.findall(r"HTTP://127\.0\.0\.1:(\d+):", out, re.I)} - FIXED_PORTS)
+    return sorted({int(p) for p in re.findall(r"HTTP://127\.0\.0\.1:(\d+):", out, re.I)} - FIXED_PORTS - {manager_port()})
+
+
+def manager_port() -> int:
+    return int(os.environ.get("GPA_MANAGER_PORT") or 49149)
+
+
+def database_dir() -> str:
+    return os.environ.get("GPA_DB_DIR") or os.path.join(os.environ.get("ProgramData", r"C:\ProgramData"), "Gira",
+                                                         "Gira Project Assistant", "Service", "Configuration", "Db")
+
+
+def projects_on_disk() -> list[dict]:
+    """Projects in the service's database folder, read from their small description files."""
+    out, folder = [], database_dir()
+    for f in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+        pid = f[:-3]
+        if not re.fullmatch(r"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\.db", f):
+            continue
+        try:
+            with open(os.path.join(folder, pid + ".mgpa"), encoding="utf-8-sig") as h:
+                x = h.read()
+        except OSError:
+            continue                    # a database without description is not offered by the window either
+        out.append(dict(id=pid, name=field(x, "EntityName") or "", version=field(x, "Version"), last_modified=field(x, "LastModified"),
+                        password_protected=bool(field(x, "Password"))))
+    return out
+
+
+def open_project(project_id: str, user: str) -> int:
+    """Ask the service to serve a project, as the window does when it opens one. Returns the project's port."""
+    if not any(p["id"] == project_id for p in projects_on_disk()):
+        raise GpaError(f"no project {project_id} in {database_dir()}")       # the service must never see an unknown id
+    port = manager_port()
+    body = f'<conf:Project xmlns:conf="{NS}"><conf:EntityId>{project_id}</conf:EntityId></conf:Project>'
+    r = urllib.request.Request(f"http://127.0.0.1:{port}{BASE_PATH}operations/GetPortForProject?baseurl=projects/${project_id}",
+                               data=body.encode(), method="POST", headers={
+                                   "Content-Type": "application/xml",
+                                   "Authorization": "Basic " + base64.b64encode((user + ":").encode()).decode()})
+    try:
+        with urllib.request.urlopen(r, timeout=90) as f:
+            text = f.read().decode("utf-8-sig", "replace")
+    except urllib.error.HTTPError as e:
+        raise GpaError(f"the service refused to open the project: HTTP {e.code} {_plain(e.read().decode('utf-8', 'replace'))}") from e
+    except OSError as e:
+        raise GpaError(f"the Windows service GPAService does not answer on port {port}; is it running? ({e})") from e
+    m = re.search(r"<Port>(\d+)</Port>", text)
+    if not m:
+        raise GpaError(f"unexpected answer of the service: {_plain(text)}")
+    _chosen.update(port=int(m.group(1)), id=project_id)
+    return _chosen["port"]
 
 
 class Record:
@@ -158,15 +209,19 @@ class Gpa:
 
     def _resolve_port(self) -> int:
         ports = discover_ports()
+        if not self._port and _chosen and _chosen["port"] not in ports:
+            raise GpaError("the project opened with project_open is no longer served; call project_open again")   # never fall back to another one
         if not ports:
-            raise GpaError("No project is open in the Gira Project Assistant (or the GPAService is not running). "
-                           "Open the project in GPA and try again.")
+            raise GpaError("No project is open. Open one with project_open (see project_list) or in the Project Assistant. "
+                           "If that fails, check that the Windows service GPAService is running.")
         if self._port:
             if self._port not in ports:
                 raise GpaError(f"port {self._port} is not a project port; open projects are on {ports}")
             return self._port
+        if _chosen:
+            return _chosen["port"]
         if len(ports) > 1:
-            raise GpaError(f"several projects are open (ports {ports}); set GPA_PORT to choose one")
+            raise GpaError(f"several projects are open (ports {ports}); choose one with project_open, or set GPA_PORT")
         return ports[0]
 
     def _url(self, path: str) -> str:
@@ -259,6 +314,23 @@ class Gpa:
             raise GpaError(f"create in {self.short(collection)} refused: HTTP {st} {_plain(text)}")
         return headers["Location"].rsplit("$", 1)[1]
 
+    def upload(self, collection: str, data: bytes) -> str:
+        """Store a file in a binary collection, read it back, and return the id the service assigned."""
+        auth = {"Authorization": "Basic " + base64.b64encode((self.user + ":").encode()).decode()}
+        url = self._url(collection)
+        self._cache.clear()
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, data=data, method="POST", headers={
+                    **auth, "Content-Type": "application/octet-stream"}), timeout=90) as f:
+                new_id = (f.headers.get("Location") or "").rsplit("$", 1)[-1].split(".")[0]
+            with urllib.request.urlopen(urllib.request.Request(f"{url}/${new_id}.bin", headers=auth), timeout=90) as f:
+                same = f.read() == data
+        except OSError as e:
+            raise GpaError(f"storing a file in {self.short(collection)} failed: {e}") from e
+        if not same:
+            raise GpaError(f"the service returned a different file than was stored in {self.short(collection)}")
+        return new_id
+
     def update(self, rec: Record, xml: str) -> None:
         """PUT a changed record. `rec` must be freshly read: its etag guards against lost updates."""
         if not rec.edit or not rec.etag:
@@ -302,8 +374,10 @@ class Gpa:
     # ---- backup of the working copy
     def working_copy(self) -> str | None:
         """Path of the SQLite working copy of the open project, if it is in the usual place."""
-        base = os.path.join(os.environ.get("ProgramData", r"C:\ProgramData"), "Gira")
         name = f"{self.project().id}.db"
+        if os.path.isfile(os.path.join(database_dir(), name)):
+            return os.path.join(database_dir(), name)
+        base = os.path.join(os.environ.get("ProgramData", r"C:\ProgramData"), "Gira")
         for dirpath, _dirs, files in os.walk(base):
             if name in files:
                 return os.path.join(dirpath, name)

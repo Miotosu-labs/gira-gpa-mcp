@@ -175,6 +175,9 @@ def _guard(g: Gpa, dry_run: bool) -> dict:
     """Called by every writing tool before the first write."""
     if _flag("GPA_MCP_READONLY"):
         raise GpaError("this server runs read-only (GPA_MCP_READONLY is set)")
+    from .client import _chosen
+    if _chosen and g.port == _chosen["port"] and g.project().id != _chosen["id"]:
+        raise GpaError("another project is served on this port now; call project_open again")
     info = {}
     if dry_run or _flag("GPA_MCP_NO_AUTO_BACKUP"):
         return info
@@ -197,24 +200,63 @@ def _experimental():
 
 # ================================================================ read tools
 
+def _open_projects() -> list[dict]:
+    from .client import discover_ports
+    out = []
+    for port in discover_ports():
+        try:
+            p = Gpa(port=port).project()
+            out.append(dict(port=port, id=p.id, name=p.name))
+        except GpaError as e:
+            out.append(dict(port=port, problem=str(e)))
+    return out
+
+
 @tool("gpa_status", "Check that the Gira Project Assistant service is reachable and which project is open. "
       "Call this first. Also returns the safety rules for writing.")
 def gpa_status(g: Gpa):
-    from .client import discover_ports
-    ports = discover_ports()
-    out = dict(project_ports=ports, writes_enabled=not _flag("GPA_MCP_READONLY"),
+    opened = _open_projects()
+    out = dict(open_projects=opened, writes_enabled=not _flag("GPA_MCP_READONLY"),
                experimental_enabled=_flag("GPA_MCP_EXPERIMENTAL"), raw_write_enabled=_flag("GPA_MCP_RAW_WRITE"))
-    if not ports:
-        out["problem"] = "No project is open in the Gira Project Assistant, or its Windows service is not running."
+    try:
+        p = g.project()
+    except GpaError as e:
+        out["problem"] = str(e)
         return out
-    p = g.project()
     out.update(project=dict(id=p.id, name=p.name, last_modified=p.get("LastModified")), author_used=g.user,
                working_copy=g.working_copy(),
-               rules=["Changes appear in the open Project Assistant window at once and are part of the project when it is saved.",
+               rules=["Changes are stored at once; there is no save step and no undo. A Project Assistant window that has the "
+                      "project open shows them at once.",
                       "Do not write to a logic page while the Logic Editor shows it; ask the person to leave the editor first.",
                       "A new record's id is assigned by the service; use the id a tool returns.",
                       "Commissioning (download to the device) is not possible here; it is done in the Project Assistant window."])
     return out
+
+
+@tool("project_list", "The projects stored on this PC, and which of them are open. Works without the Project Assistant window.")
+def project_list(g: Gpa):
+    from .client import projects_on_disk
+    opened = {p.get("id"): p["port"] for p in _open_projects()}
+    return [dict(p, open=p["id"] in opened) for p in projects_on_disk()]
+
+
+@tool("project_open", "Open a project through the Windows service, without the Project Assistant window. Later calls use this project. "
+      "The service does not ask for the project password, so ask the person first if the project has one.",
+      {"project": dict(S, description="Name or id, see project_list"),
+       "password_known": dict(B, description="Must be true for a password-protected project: the person confirmed that they know "
+                              "its password. Never ask for the password itself.")}, ["project"])
+def project_open(g: Gpa, project: str, password_known: bool = False):
+    from .client import open_project, projects_on_disk
+    if os.environ.get("GPA_PORT"):
+        raise GpaError("GPA_PORT is set and fixes the project; remove it to use project_open")
+    found = [p for p in projects_on_disk() if project.lower() in (p["id"].lower(), p["name"].lower())]
+    if len(found) != 1:
+        raise GpaError(f"{len(found)} projects match {project!r}: {[(p['name'], p['id']) for p in found or projects_on_disk()]}")
+    if found[0]["password_protected"] and not password_known:
+        raise GpaError("this project is password-protected. Ask the person to confirm that they know its password (not to tell it), "
+                       "then call again with password_known=true")
+    port = open_project(found[0]["id"], g.user)
+    return dict(opened=dict(id=found[0]["id"], name=found[0]["name"], port=port))
 
 
 @tool("project_get_info", "Summary of the open project: devices, number of functions (tiles), locations, logic pages, users.")

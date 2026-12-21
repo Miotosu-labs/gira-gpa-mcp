@@ -94,11 +94,39 @@ projects/$P
 - The open project lives in a SQLite working copy named after the session id, under
   `%ProgramData%\Gira\Gira Project Assistant\Service\Configuration\Db\`. It survives a crash of
   the window and is used again when the project is reopened.
-- The saved project database (named after the project id) is only updated when GPA saves or
-  closes the project.
+- With a window, the saved project database (named after the project id) is only updated when GPA
+  saves or closes the project. Without one, see below.
+
+## Opening a project without the window
+
+`POST http://127.0.0.1:49149/service/configuration/operations/GetPortForProject?baseurl=projects/$<project id>`
+with `Content-Type: application/xml` and the body
+
+```xml
+<conf:Project xmlns:conf="http://service.schema.gira.de/configuration"><conf:EntityId>PROJECT_ID</conf:EntityId></conf:Project>
+```
+
+answers with `<Port>n</Port>`; the project is served there from then on. This is the only request that belongs on the
+manager port. Project ids are the names of the `.db` files in the folder above; the `.mgpa` file next to each
+holds the project's name and whether it has a password. The service does not ask for that password.
+
+Without a window there is no save step: writes go to the `.db` file at once and survive a restart of the service.
+
+For testing, a second service can run on a copy without administrator rights: `Service.WindowsService.exe
+--DatabaseRootPath=... --MetadataRootPath=... --StartStandardService=False --ManagerPort=... --NotificationPort=...`.
+
+## Logic block libraries
+
+- Installed under `%ProgramData%\Gira\Gira Project Assistant\LogicNodes\<package>\<version>`. `Manifest.json`
+  lists the block types; the DLL describes their inputs and outputs.
+- A project holds its own copy of each library it uses: a `FileContainer` in the application's `filecontainers`
+  (`FileName` = package, `FlashSize` = block DLL plus its `DependentFiles` in KB) with one binary child in
+  `logicnodecollection`, the zipped package folder. Create the container, POST the zip as
+  `application/octet-stream`, then set `FileUri` to the binary's path from `/applications` on.
+- Inputs and settings are stored together in display order. Times are stored as `[days.]hh:mm:ss`, choices by name.
 
 ## Unknown
 
 - How GPA assigns `sortindex` (the order of tiles in a room). New links here leave it empty.
-- Behaviour on other GPA versions, with a HomeServer, or with several projects open.
+- Behaviour on other GPA versions, with a HomeServer, or with several different projects open.
 - Any way to start commissioning.

@@ -6,15 +6,15 @@ import json
 import sys
 import traceback
 
-from . import __version__, analysis  # noqa: F401  (analysis registers its tools)
+from . import __version__, analysis, blocks  # noqa: F401  (both register their tools)
 from .client import Gpa, GpaError
 from .tools import TOOLS
 
 PROTOCOLS = ("2025-06-18", "2025-03-26", "2024-11-05")
 INSTRUCTIONS = (
-    "Reads and edits the project that is open in the Gira Project Assistant (GPA) on this Windows PC. Unofficial. "
-    "Call gpa_status first. Every change shows up in the open GPA window at once. Before writing to a logic page, ask "
-    "the person to leave the Logic Editor. Use dry_run to preview a change. Ids of new records come from the tool "
+    "Reads and edits Gira Project Assistant (GPA) projects on this Windows PC through GPA's Windows service. Unofficial. "
+    "Call gpa_status first. If no project is open, use project_list and project_open; the GPA window is not needed. "
+    "Changes are stored at once. Before writing to a logic page, ask the person to leave the Logic Editor. Use dry_run to preview a change. Ids of new records come from the tool "
     "result. logic_validate and project_check find mistakes; run logic_validate after changing a logic page. "
     "Downloading to the device (commissioning) is done by the person in the GPA window."
 )
