@@ -702,8 +702,10 @@ def logic_node_add(g: Gpa, page: str, like: str, x: float, y: float, logic_edito
             raise GpaError("this block has no data point port")
         ent = "/" + g.short(col["href"]).split("/", 2)[2] + "/$" + dp.id
         xml = re.sub(r'(Type="datapoint"\s+EntityId=")[^"]*"', lambda m: m.group(1) + ent + '"', xml, count=1)
-        addr = ga_to_text(dp.get("ReadGroupAddress")) or ga_to_text(dp.get("WriteGroupAddress")) or ""
-        xml = set_field(xml, "NodeName", f"-  {addr}  {dp.name}")
+        read, write = ga_to_text(dp.get("ReadGroupAddress")), ga_to_text(dp.get("WriteGroupAddress"))
+        # the same labels as GPA: "1/4/30  -  name" for a block that sends, "-  1/6/21  name" for one that listens
+        label = f"{write or read or ''}  -  {dp.name}" if plan["type"] == "DatapointAction" else f"-  {read or write or ''}  {dp.name}"
+        xml = set_field(xml, "NodeName", label)
         plan["datapoint"] = dp.name
     for k, v in (values or {}).items():
         if f'Name="{k}"' not in xml:

@@ -241,10 +241,10 @@ project, "simulated" means against a stand-in for the service in the test suite.
 | Data point types | Derived fields match GPA's own for all 338 data points compared. Types 2.x and dates cannot be derived and are refused |
 | `datapoint_update`: rename | Live |
 | Tiles: create, link, change, delete | Live, with one tile type (`NumericFloatStatus`, one slot) |
-| `datapoint_create` with `like`, `logic_node_add`, `logic_connect` | Live previews; the same requests built a working page of 44 blocks in an earlier script |
-| `datapoint_create` with `dpt`, `logic_page_create` | Live previews and simulated writes |
-| `logic_disconnect`, `logic_node_delete` | Simulated only |
-| `logic_node_update` | Not tested as a write |
+| Logic: `logic_page_create`, `logic_node_add`, `logic_node_update`, `logic_connect`, `logic_disconnect`, `logic_node_delete` | Live, on a draft page with the four block types of a threshold alert. That page was not commissioned |
+| `datapoint_create` with `dpt` | Live, with type 1.001 |
+| `datapoint_create` with `like` | Live preview; the same request created data points in an earlier script |
+| `datapoint_update`: change group addresses | Not tested as a write |
 | `record_create`, `record_update`, `record_delete` | Not tested |
 
 If you try it with another GPA version or device, please open an issue and say what worked.

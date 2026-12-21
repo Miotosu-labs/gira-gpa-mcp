@@ -200,6 +200,12 @@ class Writes(Base):
         with self.assertRaises(GpaError):                                    # the same line twice is never right
             tools.logic_connect(*args, allow_multiple=True)
 
+    def test_block_labels_follow_gpa(self):
+        nodes = self.g.data[PAGES + "/$pg/logicnodes"]
+        names = [field(nodes[tools.logic_node_add(self.g, "Alerts", like, 0, 0, True, datapoint="Room alarm")["added"]["id"]], "NodeName")
+                 for like in ("act", "ev")]
+        self.assertEqual(names, ["1/1/2  -  Room alarm", "-  1/1/2  Room alarm"])
+
     def test_editor_and_read_only_guards(self):
         for call in (lambda: tools.logic_page_create(self.g, "x", False), lambda: tools.logic_disconnect(self.g, "Alerts", "c1", False),
                      lambda: tools.logic_node_delete(self.g, "Alerts", "cmp", False)):
