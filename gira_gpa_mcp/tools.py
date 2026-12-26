@@ -26,6 +26,10 @@ def _flag(name: str) -> bool:
     return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
 
 
+def _backup_dir() -> str:
+    return os.environ.get("GPA_MCP_BACKUP_DIR") or os.path.join(os.path.expanduser("~"), "Documents", "gpa-mcp-backups")
+
+
 S = {"type": "string"}
 B = {"type": "boolean"}
 N = {"type": "number"}
@@ -182,7 +186,7 @@ def _guard(g: Gpa, dry_run: bool) -> dict:
     if dry_run or _flag("GPA_MCP_NO_AUTO_BACKUP"):
         return info
     if _state["backup_done"] != g.project().id:
-        target = os.environ.get("GPA_MCP_BACKUP_DIR") or os.path.join(os.path.expanduser("~"), "Documents", "gpa-mcp-backups")
+        target = _backup_dir()
         try:
             info["backup"] = g.backup(target)
         except (GpaError, OSError, Exception) as e:   # a failed backup must stop the write
@@ -418,13 +422,13 @@ def change_log_get(g: Gpa, limit: int = 30):
 @tool("record_list", "Low level: list the records of any collection of the service. Start at 'projects' and follow the "
       "links each record reports. Secrets (passwords, PINs, keys) are masked.",
       {"path": dict(S, description="Collection path, e.g. 'projects' or a link returned earlier"),
-       "search": dict(S, description="Only records whose XML contains this text"),
+       "search": dict(S, description="Only records whose XML contains this text. Masked secrets are not searched."),
        "full": dict(B, description="Include each record's XML (can be large)")}, ["path"])
 def record_list(g: Gpa, path: str, search: str = "", full: bool = False):
     text = g.get(path)
     if "<Associations" in text[:300]:
         return dict(kind="associations", associations=g.associations(path))
-    recs = [r for r in g.records(path) if search.lower() in r.xml.lower()]
+    recs = [r for r in g.records(path) if search.lower() in redact(r.xml).lower()]
     out = []
     for r in recs[:200]:
         item = dict(id=r.id, type=r.type, name=r.name, links={k: g.short(v) for k, v in r.links.items()})
@@ -445,11 +449,13 @@ def record_get(g: Gpa, path: str, id: str):
 # ================================================================ write tools: backup
 
 @tool("backup_create", "Copy the working copy of the open project (SQLite) to a backup folder and check it. A backup is "
-      "also made automatically before the first write of a session.",
-      {"target_dir": dict(S, description="Folder; default Documents\\gpa-mcp-backups")})
-def backup_create(g: Gpa, target_dir: str = ""):
-    path = g.backup(target_dir or os.environ.get("GPA_MCP_BACKUP_DIR")
-                    or os.path.join(os.path.expanduser("~"), "Documents", "gpa-mcp-backups"))
+      "also made automatically before the first write of a session. The folder is a setting of the server "
+      "(GPA_MCP_BACKUP_DIR), not of this call.", write=True)
+def backup_create(g: Gpa):
+    # The backup holds the whole project, passwords included: the caller must not choose where it goes.
+    if _flag("GPA_MCP_READONLY"):
+        raise GpaError("GPA_MCP_READONLY is set: no backup is written")
+    path = g.backup(_backup_dir())
     _state["backup_done"] = g.project().id
     return dict(backup=path, note="To restore: close the project in the Project Assistant first, then put this file back.")
 

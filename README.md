@@ -157,7 +157,7 @@ Every tool here except `backup_create` takes `dry_run: true` to show what it wou
 
 | Tool | What it does |
 |---|---|
-| `backup_create` | Checked copy of the open project's working database |
+| `backup_create` | Checked copy of the open project's working database, in the folder of `GPA_MCP_BACKUP_DIR` |
 | `datapoint_create` | New KNX data point, by type (`dpt`) or as a copy of an existing one (`like`) |
 | `datapoint_update` | Rename, or change group addresses |
 | `function_create` | New tile as a copy of one of the same type, with its slots and links |
