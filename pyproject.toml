@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "gira-gpa-mcp"
-version = "0.3.0"
+version = "0.3.1"
 description = "Unofficial MCP server for the Gira Project Assistant: read and edit projects from an AI assistant"
 readme = "README.md"
 requires-python = ">=3.10"
